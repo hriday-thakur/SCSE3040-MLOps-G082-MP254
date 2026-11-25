@@ -5,3 +5,10 @@ __pycache__/
 *.pyc
 *.pyo
 *.pyd
+data/
+tests/
+reports/
+k8s/
+.github/
+mlflow.db
+mlruns/
