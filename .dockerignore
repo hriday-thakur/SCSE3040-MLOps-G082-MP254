@@ -1,0 +1,14 @@
+__pycache__/
+.pytest_cache/
+.git/
+.dvc/
+*.pyc
+*.pyo
+*.pyd
+data/
+tests/
+reports/
+k8s/
+.github/
+mlflow.db
+mlruns/
