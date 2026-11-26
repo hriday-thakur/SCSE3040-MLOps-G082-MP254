@@ -3,7 +3,7 @@ numpy==2.2.3
 scikit-learn==1.7.2
 PyYAML==6.0.3
 pytest==9.1.1
-fastapi
-uvicorn
+fastapi==0.128.1
+uvicorn==0.54.0
 mlflow==3.16.1
-httpx2
+httpx2==2.16.2

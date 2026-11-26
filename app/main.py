@@ -1,6 +1,8 @@
 
 import json
 import logging
+import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 import joblib
@@ -14,8 +16,31 @@ from mp254.data_cleaning import (
 )
 
 
-logging.basicConfig(level=logging.INFO)
+class JsonLogFormatter(logging.Formatter):
+    """Format each application log record as one JSON object per line."""
+
+    def format(self, record):
+        entry = {
+            "timestamp": datetime.fromtimestamp(
+                record.created, tz=timezone.utc
+            ).isoformat(),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": record.getMessage(),
+        }
+        for field in ("event", "prediction"):
+            if hasattr(record, field):
+                entry[field] = getattr(record, field)
+        return json.dumps(entry, ensure_ascii=False)
+
+
 logger = logging.getLogger("mp254")
+logger.setLevel(logging.INFO)
+logger.propagate = False
+if not logger.handlers:
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(JsonLogFormatter())
+    logger.addHandler(handler)
 
 MODEL_PATH = Path(__file__).resolve().parents[1] / "models" / "model.joblib"
 
@@ -65,10 +90,10 @@ def predict(request: PredictionRequest):
 
     prediction = float(model.predict(data[features])[0])
 
-    logger.info(json.dumps({
-        "event": "prediction",
-        "prediction": prediction
-    }))
+    logger.info(
+        "Prediction completed",
+        extra={"event": "prediction", "prediction": prediction},
+    )
 
     return {
         "prediction": prediction

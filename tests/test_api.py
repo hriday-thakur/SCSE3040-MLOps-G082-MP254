@@ -1,9 +1,33 @@
 
+import json
+import logging
+
 import numpy as np
 import pandas as pd
 from fastapi.testclient import TestClient
 
 import app.main as api
+
+
+def test_json_log_formatter_outputs_one_json_object():
+    record = logging.LogRecord(
+        name="mp254",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=1,
+        msg="Prediction completed",
+        args=(),
+        exc_info=None,
+    )
+    record.event = "prediction"
+    record.prediction = 21.5
+
+    logged_line = api.JsonLogFormatter().format(record)
+    parsed = json.loads(logged_line)
+
+    assert parsed["event"] == "prediction"
+    assert parsed["prediction"] == 21.5
+    assert parsed["message"] == "Prediction completed"
 
 
 class FakeModel:
