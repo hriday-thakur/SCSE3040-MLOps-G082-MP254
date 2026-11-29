@@ -1,302 +1,163 @@
-
-import os
-
-import mlflow
-import mlflow.sklearn
+"""Stage 4 drift monitoring, retraining, evaluation, and holdout predictions."""
+from __future__ import annotations
+import hashlib, json, math
+from pathlib import Path
+import joblib, mlflow, mlflow.sklearn
 import numpy as np
 import pandas as pd
 import yaml
-
-from mlflow.tracking import MlflowClient
-from sklearn.base import clone
+from mlflow import MlflowClient
+from sklearn.ensemble import RandomForestRegressor
 from sklearn.metrics import mean_absolute_error
-
+from sklearn.pipeline import Pipeline
 from mp254.data_cleaning import clean_training_data, normalize_seed_variety
+from mp254.preprocessing import create_preprocessor
 
-
-FEATURES = [
-    "rainfall_mm",
-    "fertilizer_kg",
-    "sowing_delay_days",
-    "irrigation_count",
-    "soil_ph",
-    "farm_acres",
-    "seed_variety",
-    "tehsil"
-]
-
-NUMERIC_FEATURES = [
-    "rainfall_mm",
-    "fertilizer_kg",
-    "sowing_delay_days",
-    "irrigation_count",
-    "soil_ph",
-    "farm_acres"
-]
-
+FEATURES = ["rainfall_mm", "fertilizer_kg", "sowing_delay_days", "irrigation_count", "soil_ph", "farm_acres", "seed_variety", "tehsil"]
+NUMERIC = FEATURES[:6]
 TARGET = "yield_qtl_per_acre"
-MODEL_NAME = "mp254-wheat-yield"
-EXPERIMENT_NAME = "MP254-Wheat-Yield"
-PROMOTION_THRESHOLD = 0.08
+MODEL_NAME, EXPERIMENT, THRESHOLD = "mp254-wheat-yield", "MP254-Wheat-Yield", 0.08
 
+def prepare(df, training=False):
+    data = clean_training_data(df) if training else normalize_seed_variety(df)
+    return data[FEATURES].copy(), data[TARGET].astype(float).copy()
 
-def calculate_psi(reference, current, bins=10):
-    reference = pd.Series(reference).dropna().astype(float)
-    current = pd.Series(current).dropna().astype(float)
+def _psi_bin_edges(reference, bins=10):
+    values = pd.to_numeric(reference, errors="coerce").dropna().astype(float)
+    if values.empty:
+        raise ValueError("PSI reference data must contain numeric values")
+    low, high = float(values.min()), float(values.max())
+    if low == high:
+        return np.linspace(low - 0.5, high + 0.5, bins + 1)
+    edges = np.linspace(low, high, bins + 1)
+    edges[0], edges[-1] = -np.inf, np.inf
+    return edges
 
-    if reference.empty or current.empty:
-        raise ValueError("PSI cannot be calculated on empty data")
-
-    quantiles = np.linspace(0, 1, bins + 1)
-    edges = np.unique(np.quantile(reference, quantiles))
-
-    if len(edges) == 1:
-        edges = np.array([-np.inf, edges[0], np.inf])
-    else:
-        edges[0] = -np.inf
-        edges[-1] = np.inf
-
-    ref_counts = np.histogram(reference, bins=edges)[0]
-    cur_counts = np.histogram(current, bins=edges)[0]
-
-    ref_pct = np.maximum(ref_counts / len(reference), 0.0001)
-    cur_pct = np.maximum(cur_counts / len(current), 0.0001)
-
-    return float(np.sum((cur_pct - ref_pct) * np.log(cur_pct / ref_pct)))
-
-def should_promote_v2(v1_mae, v2_mae, threshold=PROMOTION_THRESHOLD):
-    if v1_mae <= 0:
+def psi(reference, current, bins=10):
+    """Return PSI using exactly `bins` fixed-width bins from train data."""
+    reference = pd.to_numeric(reference, errors="coerce").dropna().astype(float)
+    current = pd.to_numeric(current, errors="coerce").dropna().astype(float)
+    edges = _psi_bin_edges(reference, bins)
+    ref_counts = pd.cut(reference, bins=edges, include_lowest=True).value_counts(sort=False).to_numpy(float)
+    cur_counts = pd.cut(current, bins=edges, include_lowest=True).value_counts(sort=False).to_numpy(float)
+    epsilon = 1e-6
+    ref_share = (ref_counts + epsilon) / (ref_counts.sum() + epsilon * bins)
+    cur_share = (cur_counts + epsilon) / (cur_counts.sum() + epsilon * bins)
+    return float(np.sum((cur_share - ref_share) * np.log(cur_share / ref_share)))
+def should_promote_v2(v1_mae, v2_mae, threshold=THRESHOLD):
+    """Require a positive baseline and at least the threshold improvement."""
+    if v1_mae <= 0 or v2_mae < 0 or not all(math.isfinite(x) for x in (v1_mae, v2_mae, threshold)):
         return False
+    limit = v1_mae * (1 - threshold)
+    return v2_mae <= limit or math.isclose(v2_mae, limit, rel_tol=1e-12, abs_tol=0.0)
 
-    improvement = (v1_mae - v2_mae) / v1_mae
-    return improvement >= threshold
+def load_registered_model(client, version, root=Path(".")):
+    """Load an existing registry version from its checkout-relative artifact."""
+    record = client.get_model_version(MODEL_NAME, str(version))
+    model_id = record.source.removeprefix("models:/")
+    if not model_id.startswith("m-") or "/" in model_id or "\\" in model_id:
+        raise ValueError(f"Unsupported registered model source: {record.source}")
+    candidates = [root / "mlruns" / "1" / "models" / model_id / "artifacts",
+                  root / "mlruns" / "stage4" / "models" / model_id / "artifacts"]
+    matches = [path for path in candidates if (path / "MLmodel").is_file() and (path / "model.pkl").is_file()]
+    if len(matches) != 1:
+        raise FileNotFoundError(f"Expected one complete local artifact for {record.source}; found {len(matches)}")
+    return mlflow.sklearn.load_model(str(matches[0].resolve()))
 
-
-def validate_input_files():
-    """Validate that all required datasets exist before Stage 4 execution."""
-    required_files = [
-        "data/raw/train.csv",
-        "data/raw/later.csv",
-        "data/raw/holdout_features.csv",
-    ]
-
-    missing_files = [
-        file_path for file_path in required_files
-        if not os.path.exists(file_path)
-    ]
-
-    if missing_files:
-        raise FileNotFoundError(
-            "Missing required input file(s): "
-            + ", ".join(missing_files)
-        )
-
+def make_model(params):
+    return Pipeline([("preprocessor", create_preprocessor()), ("model", RandomForestRegressor(**params, random_state=42, n_jobs=-1))])
 
 def main():
     mlflow.set_tracking_uri("sqlite:///mlflow.db")
-    mlflow.set_experiment(EXPERIMENT_NAME)
-
     client = MlflowClient()
+    previous = client.get_experiment_by_name(EXPERIMENT + "-Stage4")
+    if previous and client.search_runs([previous.experiment_id], "attributes.status = 'FINISHED'", max_results=1):
+        raise RuntimeError("A completed Stage 4 run already exists; refusing to overwrite champion, findings or predictions.")
+    with open("params.yaml", encoding="utf-8") as f: cfg = yaml.safe_load(f)
+    raw_train = pd.read_csv(cfg["data"]["train_path"])
+    raw_later = pd.read_csv(cfg["data"]["later_path"])
+    holdout = pd.read_csv(cfg["data"]["holdout_path"])
+    tx, ty = prepare(raw_train, training=True)
+    lx, ly = prepare(raw_later)
+    drift = {c: psi(tx[c], lx[c]) for c in NUMERIC}
+    most_drifted = max(drift, key=drift.get)
 
-    validate_input_files()
+    mlflow.set_tracking_uri("sqlite:///mlflow.db")
+    client = MlflowClient()
+    # Registry version 1 remains the baseline after the service model is promoted.
+    v1 = load_registered_model(client, 1)
+    v1_later = v1.predict(lx)
+    groups = {}
+    for group in sorted(raw_later.tehsil.dropna().unique()):
+        mask = raw_later.tehsil.eq(group).to_numpy()
+        groups[str(group)] = float(mean_absolute_error(ly.to_numpy()[mask], v1_later[mask]))
+    worst_group = max(groups, key=groups.get)
 
-    os.makedirs("predictions", exist_ok=True)
-    os.makedirs("reports", exist_ok=True)
+    ordered = raw_later.assign(_date=pd.to_datetime(raw_later.date)).sort_values(["_date", "record_id"], kind="stable").reset_index(drop=True)
+    split = int(len(ordered) * 0.70)
+    adapt, check = ordered.iloc[:split], ordered.iloc[split:]
+    ax, ay = prepare(adapt)
+    cx, cy = prepare(check)
+    v1_mae = float(mean_absolute_error(cy, v1.predict(cx)))
+    v2x, v2y = pd.concat([tx, ax], ignore_index=True), pd.concat([ty, ay], ignore_index=True)
+    # Match the best v1 configuration recorded in MLflow.
+    params = {"n_estimators": 200, "max_depth": None, "min_samples_leaf": 1}
+    v2 = make_model(params).fit(v2x, v2y)
+    v2_mae = float(mean_absolute_error(cy, v2.predict(cx)))
+    decision = "promote" if should_promote_v2(v1_mae, v2_mae) else "keep"
 
-    train_raw = pd.read_csv("data/raw/train.csv")
-    later = pd.read_csv("data/raw/later.csv")
-    holdout = pd.read_csv("data/raw/holdout_features.csv")
-    later = pd.read_csv("data/raw/later.csv")
-    holdout = pd.read_csv("data/raw/holdout_features.csv")
-
-    train = clean_training_data(train_raw)
-    later = normalize_seed_variety(later)
-    holdout = normalize_seed_variety(holdout)
-
-    train_x = train[FEATURES]
-    train_y = train[TARGET]
-
-    later = later.sort_values("date").reset_index(drop=True)
-
-    split_index = int(len(later) * 0.70)
-    later_train = later.iloc[:split_index].copy()
-    later_test = later.iloc[split_index:].copy()
-
-    later_x = later[FEATURES]
-    later_y = later[TARGET]
-
-    # Feature drift
-    psi_results = {}
-
-    for column in NUMERIC_FEATURES:
-        psi_results[column] = calculate_psi(
-            train_x[column],
-            later[column]
-        )
-
-    # Load the current v1 champion before any possible promotion
-    v1 = mlflow.sklearn.load_model(
-        f"models:/{MODEL_NAME}@champion"
-    )
-
-    # Evaluate v1 on all later data
-    v1_all_predictions = v1.predict(later_x)
-    v1_all_mae = mean_absolute_error(
-        later_y,
-        v1_all_predictions
-    )
-
-    # V1 MAE by tehsil
-    tehsil_mae = {}
-
-    for tehsil in sorted(later["tehsil"].unique()):
-        mask = later["tehsil"] == tehsil
-
-        tehsil_mae[tehsil] = float(
-            mean_absolute_error(
-                later_y[mask],
-                v1_all_predictions[mask]
-            )
-        )
-
-    # Evaluate v1 on the final 30%
-    test_x = later_test[FEATURES]
-    test_y = later_test[TARGET]
-
-    v1_test_predictions = v1.predict(test_x)
-    v1_test_mae = mean_absolute_error(
-        test_y,
-        v1_test_predictions
-    )
-
-    # Train v2 on original training data + first 70% of later data
-    combined = pd.concat(
-        [train, later_train],
-        ignore_index=True
-    )
-
-    v2 = clone(v1)
-
-    v2.fit(
-        combined[FEATURES],
-        combined[TARGET]
-    )
-
-    v2_test_predictions = v2.predict(test_x)
-    v2_test_mae = mean_absolute_error(
-        test_y,
-        v2_test_predictions
-    )
-
-    improvement = (
-        (v1_test_mae - v2_test_mae) / v1_test_mae
-        if v1_test_mae > 0
-        else 0.0
-    )
-
-    # Register v2, regardless of promotion decision
-    with mlflow.start_run(run_name="v2-retrained"):
-        mlflow.log_param("training_rows", len(combined))
-        mlflow.log_param("original_training_rows", len(train))
-        mlflow.log_param("later_training_rows", len(later_train))
-        mlflow.log_param("evaluation_rows", len(later_test))
+    mlflow.set_tracking_uri("sqlite:///mlflow.db")
+    client = MlflowClient()
+    stage4_experiment = EXPERIMENT + "-Stage4"
+    exp = client.get_experiment_by_name(stage4_experiment)
+    if exp is None:
+        artifact_uri = (Path("mlruns") / "stage4").resolve().as_uri()
+        exp_id = client.create_experiment(stage4_experiment, artifact_location=artifact_uri)
+        exp = client.get_experiment(exp_id)
+    mlflow.set_experiment(stage4_experiment)
+    v1_exp = client.get_experiment_by_name(EXPERIMENT)
+    v1_runs = client.search_runs([v1_exp.experiment_id], "tags.mlflow.runName = 'v1-best-registered'", order_by=["attributes.start_time DESC"], max_results=1)
+    if not v1_runs: raise RuntimeError("Could not find existing v1-best-registered MLflow run")
+    v1_run = v1_runs[0]
+    with mlflow.start_run(run_name="stage4-v2-retraining") as run:
+        mlflow.log_params(params)
+        mlflow.log_param("training_rows", len(v2x))
+        mlflow.log_param("later_training_rows", len(ax))
+        mlflow.log_param("check_rows", len(cx))
+        mlflow.log_param("data_sha256_train", hashlib.sha256(Path(cfg["data"]["train_path"]).read_bytes()).hexdigest())
+        mlflow.log_param("data_sha256_later", hashlib.sha256(Path(cfg["data"]["later_path"]).read_bytes()).hexdigest())
         mlflow.log_param("features", ",".join(FEATURES))
-        mlflow.log_metric("v1_test_mae", v1_test_mae)
-        mlflow.log_metric("v2_test_mae", v2_test_mae)
-        mlflow.log_metric("improvement_pct", improvement * 100)
-        mlflow.log_metric("promotion_threshold_pct", 8.0)
+        mlflow.log_param("decision", decision)
+        mlflow.log_metric("mae_v1_on_check", v1_mae)
+        mlflow.log_metric("mae_v2_on_check", v2_mae)
+        mlflow.log_metric("promotion_threshold", THRESHOLD)
+        mlflow.sklearn.log_model(sk_model=v2, name="model", serialization_format="cloudpickle", registered_model_name=MODEL_NAME if decision == "promote" else None)
+        v2_run_id = run.info.run_id
 
-        model_info = mlflow.sklearn.log_model(
-            sk_model=v2,
-            name="model",
-            serialization_format="cloudpickle",
-            registered_model_name=MODEL_NAME
-        )
-
-    v2_version = str(model_info.registered_model_version)
-
-    # Promote only when improvement is at least 8%
-    promoted = should_promote_v2(v1_test_mae, v2_test_mae)
-
-    if promoted:
-        client.set_registered_model_alias(
-            MODEL_NAME,
-            "champion",
-            v2_version
-        )
-        champion_version = v2_version
+    if decision == "promote":
+        versions = client.search_model_versions(f"name='{MODEL_NAME}'")
+        version = max(versions, key=lambda item: int(item.version)).version
+        client.set_registered_model_alias(MODEL_NAME, "champion", version)
+        joblib.dump(v2, "models/model.joblib")
+        champion = v2
     else:
-        champion = client.get_model_version_by_alias(
-            MODEL_NAME,
-            "champion"
-        )
-        champion_version = champion.version
+        version = str(client.get_model_version_by_alias(MODEL_NAME, "champion").version)
+        champion = load_registered_model(client, version)
+    holdout_x = normalize_seed_variety(holdout)[FEATURES]
+    predictions = champion.predict(holdout_x)
+    Path("predictions").mkdir(exist_ok=True)
+    pd.DataFrame({"record_id": holdout.record_id, "prediction": predictions}).to_csv("predictions/holdout_predictions.csv", index=False, float_format="%.10g")
 
-    # Predict holdout using the final champion
-    champion_model = mlflow.sklearn.load_model(
-        f"models:/{MODEL_NAME}@champion"
-    )
+    findings_path = Path("reports/findings.yaml")
+    findings = yaml.safe_load(findings_path.read_text(encoding="utf-8"))
+    findings["tracking"].update({"experiment_name": EXPERIMENT, "best_run_id": v1_run.info.run_id, "registered_model_name": MODEL_NAME, "champion_version": str(version)})
+    findings["monitoring"].update({"psi": {k: round(v, 6) for k, v in drift.items()}, "most_drifted_feature": most_drifted, "mae_by_group": {k: round(v, 6) for k, v in groups.items()}, "worst_served_group": worst_group, "mae_v1_on_check": round(v1_mae, 6), "mae_v2_on_check": round(v2_mae, 6), "decision": decision})
+    findings_path.write_text(yaml.safe_dump(findings, sort_keys=False, allow_unicode=True), encoding="utf-8", newline="\n")
+    print(json.dumps({"psi": drift, "most_drifted_feature": most_drifted, "mae_by_group": groups, "worst_served_group": worst_group, "mae_v1_on_check": v1_mae, "mae_v2_on_check": v2_mae, "decision": decision, "v1_run_id": v1_run.info.run_id, "v2_run_id": v2_run_id, "champion_version": str(version), "holdout_rows": len(holdout)}, indent=2))
 
-    holdout_predictions = champion_model.predict(
-        holdout[FEATURES]
-    )
-
-    output = pd.DataFrame({
-        "record_id": holdout["record_id"],
-        "prediction": holdout_predictions
-    })
-
-    output.to_csv(
-        "predictions/holdout_predictions.csv",
-        index=False
-    )
-
-    findings = {
-        "psi": psi_results,
-        "highest_psi_feature": max(
-            psi_results,
-            key=psi_results.get
-        ),
-        "v1_mae_all_later": float(v1_all_mae),
-        "v1_mae_by_tehsil": tehsil_mae,
-        "v1_mae_final_30_percent": float(v1_test_mae),
-        "v2_mae_final_30_percent": float(v2_test_mae),
-        "v2_improvement_percent": float(improvement * 100),
-        "promotion_threshold_percent": 8.0,
-        "v2_registered_version": v2_version,
-        "v2_promoted": bool(promoted),
-        "champion_version": str(champion_version),
-        "holdout_prediction_rows": len(output)
-    }
-
-    with open("reports/findings.yaml", "w") as file:
-        yaml.safe_dump(
-            findings,
-            file,
-            sort_keys=False
-        )
-
-    print("\nStage 4 completed")
-    print("\nPSI:")
-    for feature, value in psi_results.items():
-        print(f"{feature}: {value:.4f}")
-
-    print(f"\nV1 MAE on all later data: {v1_all_mae:.4f}")
-    print("\nV1 MAE by tehsil:")
-    for tehsil, value in tehsil_mae.items():
-        print(f"{tehsil}: {value:.4f}")
-
-    print(f"\nV1 final 30% MAE: {v1_test_mae:.4f}")
-    print(f"V2 final 30% MAE: {v2_test_mae:.4f}")
-    print(f"Improvement: {improvement * 100:.2f}%")
-    print(f"V2 promoted: {promoted}")
-    print(f"Champion version: {champion_version}")
-    print(f"Holdout predictions: {len(output)}")
-
-    print("\nSaved:")
-    print("predictions/holdout_predictions.csv")
-    print("reports/findings.yaml")
+if __name__ == "__main__": main()
 
 
-if __name__ == "__main__":
-    main()
+
+
+

@@ -1,53 +1,54 @@
+import numpy as np
+import pandas as pd
 import pytest
-from unittest.mock import patch
 
-from mp254.stage4 import (
-    calculate_psi,
-    should_promote_v2,
-    validate_input_files,
-)
+from mp254.stage4 import _psi_bin_edges, psi, should_promote_v2
 
+def test_psi_uses_exactly_ten_bins_for_discrete_reference_values():
+    assert len(_psi_bin_edges(pd.Series([0,1,2,3,4,5,6,7,8]), bins=10)) == 11
 
 def test_psi_is_zero_for_identical_distributions():
-    values = [10, 20, 30, 40, 50, 60]
-    assert calculate_psi(values, values) == pytest.approx(0.0)
+    values = pd.Series([0,0,1,2,3,4,5,6,7,8])
+    assert np.isclose(psi(values, values), 0.0)
+
+def test_psi_is_positive_when_the_distribution_shifts():
+    assert psi(pd.Series([0,1,2,3,4,5,6,7,8]*10), pd.Series([6,7,8]*30)) > 0
+
+@pytest.mark.parametrize("v1,v2,expected", [
+    (100, 92.000001, False),
+    (100, 92, True),
+    (100, 80, True),
+    (0, 0, False),
+    (0, 1, False),
+])
+def test_promotion_threshold(v1, v2, expected):
+    assert should_promote_v2(v1, v2) is expected
+
+def test_psi_is_finite_for_shifted_data():
+    value = psi(pd.Series([1,2,3,4,5]), pd.Series([2,3,4,5,6]))
+    assert np.isfinite(value) and value >= 0
 
 
-def test_psi_detects_distribution_shift():
-    reference = [10, 20, 30, 40, 50, 60, 70, 80]
-    current = [100, 110, 120, 130, 140, 150, 160, 170]
-
-    assert calculate_psi(reference, current) > 0
-
-
-def test_v2_promoted_at_exactly_eight_percent_improvement():
-    assert should_promote_v2(100, 92) is True
-
-
-def test_v2_not_promoted_below_eight_percent():
-    assert should_promote_v2(100, 93) is False
-
-
-def test_v2_promoted_above_eight_percent():
-    assert should_promote_v2(100, 80) is True
+def test_registered_baseline_uses_version_one_and_not_service_model(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from mp254 import stage4
+    artifact = tmp_path / "mlruns" / "1" / "models" / "m-original" / "artifacts"
+    artifact.mkdir(parents=True)
+    (artifact / "MLmodel").write_text("metadata")
+    (artifact / "model.pkl").write_text("baseline")
+    class Client:
+        def get_model_version(self, name, version):
+            assert version == "1"
+            return SimpleNamespace(source="models:/m-original")
+    monkeypatch.setattr(stage4.mlflow.sklearn, "load_model", lambda path: path)
+    assert stage4.load_registered_model(Client(), 1, tmp_path) == str(artifact.resolve())
 
 
-def test_v2_not_promoted_when_v1_mae_is_zero():
-    assert should_promote_v2(0, 0) is False
-def test_psi_is_non_negative():
-    reference = [1, 2, 3, 4, 5]
-    current = [2, 3, 4, 5, 6]
-
-    assert calculate_psi(reference, current) >= 0
-
-
-def test_v2_not_promoted_when_mae_is_equal():
-    assert should_promote_v2(50, 50) is False
-
-
-def test_v2_not_promoted_when_improvement_is_less_than_threshold():
-    assert should_promote_v2(50, 46.5) is False
-def test_validate_input_files_raises_when_file_missing():
-    with patch("os.path.exists", return_value=False):
-        with pytest.raises(FileNotFoundError):
-            validate_input_files()
+def test_missing_baseline_artifact_fails_closed(tmp_path):
+    from types import SimpleNamespace
+    from mp254.stage4 import load_registered_model
+    class Client:
+        def get_model_version(self, name, version):
+            return SimpleNamespace(source="models:/m-missing")
+    with pytest.raises(FileNotFoundError):
+        load_registered_model(Client(), 1, tmp_path)

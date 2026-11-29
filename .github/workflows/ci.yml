@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - hriday-dev
+      - mysha
       - sved
   pull_request:
 
