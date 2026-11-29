@@ -71,16 +71,41 @@ def should_promote_v2(v1_mae, v2_mae, threshold=PROMOTION_THRESHOLD):
     improvement = (v1_mae - v2_mae) / v1_mae
     return improvement >= threshold
 
+
+def validate_input_files():
+    """Validate that all required datasets exist before Stage 4 execution."""
+    required_files = [
+        "data/raw/train.csv",
+        "data/raw/later.csv",
+        "data/raw/holdout_features.csv",
+    ]
+
+    missing_files = [
+        file_path for file_path in required_files
+        if not os.path.exists(file_path)
+    ]
+
+    if missing_files:
+        raise FileNotFoundError(
+            "Missing required input file(s): "
+            + ", ".join(missing_files)
+        )
+
+
 def main():
     mlflow.set_tracking_uri("sqlite:///mlflow.db")
     mlflow.set_experiment(EXPERIMENT_NAME)
 
     client = MlflowClient()
 
+    validate_input_files()
+
     os.makedirs("predictions", exist_ok=True)
     os.makedirs("reports", exist_ok=True)
 
     train_raw = pd.read_csv("data/raw/train.csv")
+    later = pd.read_csv("data/raw/later.csv")
+    holdout = pd.read_csv("data/raw/holdout_features.csv")
     later = pd.read_csv("data/raw/later.csv")
     holdout = pd.read_csv("data/raw/holdout_features.csv")
 
