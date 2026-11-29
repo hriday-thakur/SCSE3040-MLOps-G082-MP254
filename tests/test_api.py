@@ -65,7 +65,7 @@ def test_valid_prediction(monkeypatch):
 
     payload = {
         "rainfall_mm": 661,
-        "fertilizer_kg": 36000,
+        "fertilizer_kg": 36,
         "sowing_delay_days": 5,
         "irrigation_count": 2,
         "soil_ph": 7.01,

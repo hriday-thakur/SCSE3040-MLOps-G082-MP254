@@ -10,10 +10,7 @@ import pandas as pd
 from fastapi import FastAPI
 from pydantic import BaseModel, ConfigDict, Field
 
-from mp254.data_cleaning import (
-    correct_fertilizer_units,
-    normalize_seed_variety
-)
+from mp254.data_cleaning import normalize_seed_variety
 
 
 class JsonLogFormatter(logging.Formatter):
@@ -74,7 +71,6 @@ def health():
 def predict(request: PredictionRequest):
     data = pd.DataFrame([request.model_dump()])
 
-    data = correct_fertilizer_units(data)
     data = normalize_seed_variety(data)
 
     features = [
