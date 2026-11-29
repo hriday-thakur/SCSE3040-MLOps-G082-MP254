@@ -124,6 +124,7 @@ def main():
         mlflow.log_param("training_rows", len(v2x))
         mlflow.log_param("later_training_rows", len(ax))
         mlflow.log_param("check_rows", len(cx))
+        mlflow.log_param("data_sha256", hashlib.sha256(Path(cfg["data"]["train_path"]).read_bytes()).hexdigest())
         mlflow.log_param("data_sha256_train", hashlib.sha256(Path(cfg["data"]["train_path"]).read_bytes()).hexdigest())
         mlflow.log_param("data_sha256_later", hashlib.sha256(Path(cfg["data"]["later_path"]).read_bytes()).hexdigest())
         mlflow.log_param("features", ",".join(FEATURES))
