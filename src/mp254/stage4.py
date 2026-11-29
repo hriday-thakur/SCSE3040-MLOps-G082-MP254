@@ -1,6 +1,6 @@
 """Stage 4 drift monitoring, retraining, evaluation, and holdout predictions."""
 from __future__ import annotations
-import hashlib, json
+import hashlib, json, math
 from pathlib import Path
 import joblib, mlflow, mlflow.sklearn
 import numpy as np
@@ -44,10 +44,35 @@ def psi(reference, current, bins=10):
     ref_share = (ref_counts + epsilon) / (ref_counts.sum() + epsilon * bins)
     cur_share = (cur_counts + epsilon) / (cur_counts.sum() + epsilon * bins)
     return float(np.sum((cur_share - ref_share) * np.log(cur_share / ref_share)))
+def should_promote_v2(v1_mae, v2_mae, threshold=THRESHOLD):
+    """Require a positive baseline and at least the threshold improvement."""
+    if v1_mae <= 0 or v2_mae < 0 or not all(math.isfinite(x) for x in (v1_mae, v2_mae, threshold)):
+        return False
+    limit = v1_mae * (1 - threshold)
+    return v2_mae <= limit or math.isclose(v2_mae, limit, rel_tol=1e-12, abs_tol=0.0)
+
+def load_registered_model(client, version, root=Path(".")):
+    """Load an existing registry version from its checkout-relative artifact."""
+    record = client.get_model_version(MODEL_NAME, str(version))
+    model_id = record.source.removeprefix("models:/")
+    if not model_id.startswith("m-") or "/" in model_id or "\\" in model_id:
+        raise ValueError(f"Unsupported registered model source: {record.source}")
+    candidates = [root / "mlruns" / "1" / "models" / model_id / "artifacts",
+                  root / "mlruns" / "stage4" / "models" / model_id / "artifacts"]
+    matches = [path for path in candidates if (path / "MLmodel").is_file() and (path / "model.pkl").is_file()]
+    if len(matches) != 1:
+        raise FileNotFoundError(f"Expected one complete local artifact for {record.source}; found {len(matches)}")
+    return mlflow.sklearn.load_model(str(matches[0].resolve()))
+
 def make_model(params):
     return Pipeline([("preprocessor", create_preprocessor()), ("model", RandomForestRegressor(**params, random_state=42, n_jobs=-1))])
 
 def main():
+    mlflow.set_tracking_uri("sqlite:///mlflow.db")
+    client = MlflowClient()
+    previous = client.get_experiment_by_name(EXPERIMENT + "-Stage4")
+    if previous and client.search_runs([previous.experiment_id], "attributes.status = 'FINISHED'", max_results=1):
+        raise RuntimeError("A completed Stage 4 run already exists; refusing to overwrite champion, findings or predictions.")
     with open("params.yaml", encoding="utf-8") as f: cfg = yaml.safe_load(f)
     raw_train = pd.read_csv(cfg["data"]["train_path"])
     raw_later = pd.read_csv(cfg["data"]["later_path"])
@@ -57,8 +82,10 @@ def main():
     drift = {c: psi(tx[c], lx[c]) for c in NUMERIC}
     most_drifted = max(drift, key=drift.get)
 
-    # v1 is the exact local artifact used by the Stage 3 API.
-    v1 = joblib.load("models/model.joblib")
+    mlflow.set_tracking_uri("sqlite:///mlflow.db")
+    client = MlflowClient()
+    # Registry version 1 remains the baseline after the service model is promoted.
+    v1 = load_registered_model(client, 1)
     v1_later = v1.predict(lx)
     groups = {}
     for group in sorted(raw_later.tehsil.dropna().unique()):
@@ -77,7 +104,7 @@ def main():
     params = {"n_estimators": 200, "max_depth": None, "min_samples_leaf": 1}
     v2 = make_model(params).fit(v2x, v2y)
     v2_mae = float(mean_absolute_error(cy, v2.predict(cx)))
-    decision = "promote" if v2_mae <= v1_mae * (1 - THRESHOLD) else "keep"
+    decision = "promote" if should_promote_v2(v1_mae, v2_mae) else "keep"
 
     mlflow.set_tracking_uri("sqlite:///mlflow.db")
     client = MlflowClient()
@@ -115,7 +142,7 @@ def main():
         champion = v2
     else:
         version = str(client.get_model_version_by_alias(MODEL_NAME, "champion").version)
-        champion = v1
+        champion = load_registered_model(client, version)
     holdout_x = normalize_seed_variety(holdout)[FEATURES]
     predictions = champion.predict(holdout_x)
     Path("predictions").mkdir(exist_ok=True)
