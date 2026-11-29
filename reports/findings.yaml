@@ -1,65 +1,56 @@
-# MP254 findings --- fill in every value, keep every key.
-# The marking tool reads this file. Write null only where the comment says so.
-# Use the exact column names and group values from your data files.
-
-group_id: "G082"          # your group id, e.g. "G042"
-problem_id: "MP254"
-
+group_id: G082
+problem_id: MP254
 data_issues:
-  # For each of the 7 kinds: present: true or false.
-  # If present is false, leave the other values as null.
   leaking_column:
     present: true
-    column: "yield_from_mandi_receipt"           # the column that must not be used as a feature
+    column: yield_from_mandi_receipt
   unit_mixup:
     present: true
-    column: "fertilizer_kg"           # the column recorded in a different unit
-    group_value: "Tehsil West"      # the value of tehsil whose rows are affected
-    factor: 1000           # wrong value = right value x factor
+    column: fertilizer_kg
+    group_value: Tehsil West
+    factor: 1000
   sentinel_value:
     present: false
     column: null
-    value: null            # the special number typed instead of a blank
-    count: null            # how many rows have it
+    value: null
+    count: null
   duplicate_rows:
     present: true
-    count: 44            # number of EXTRA copies (rows you would delete)
+    count: 44
   stuck_sensor:
     present: false
     column: null
-    start_date: null       # first date with the stuck value, YYYY-MM-DD
-    end_date: null         # last date with the stuck value, YYYY-MM-DD
+    start_date: null
+    end_date: null
   target_typos:
     present: false
-    count: 0            # rows whose target was typed 10 times too big
+    count: 0
   spelling_variants:
     present: true
-    column: "seed_variety"
-    true_levels: 
-      - "PBW-343"
-      - "DBW-187"
-      - "HD-2967"      # how many real categories there are after cleaning
-
+    column: seed_variety
+    true_levels:
+    - PBW-343
+    - DBW-187
+    - HD-2967
 tracking:
-  experiment_name: null
-  best_run_id: null        # the MLflow run id of your v1 model
-  registered_model_name: null
-  champion_version: null
-
+  experiment_name: MP254-Wheat-Yield
+  best_run_id: d2ecc75b4d5b46e0a36438575a31cbc8
+  registered_model_name: mp254-wheat-yield
+  champion_version: '2'
 monitoring:
-  psi:                     # cleaned train.csv vs later.csv, 10 bins
-    rainfall_mm: null
-    fertilizer_kg: null
-    sowing_delay_days: null
-    irrigation_count: null
-    soil_ph: null
-    farm_acres: null
-  most_drifted_feature: null
-  mae_by_group:            # v1 on later.csv, per value of tehsil
-    'Tehsil North': null
-    'Tehsil South': null
-    'Tehsil West': null
-  worst_served_group: null
-  mae_v1_on_check: null    # v1 on the last 30% of later.csv (by date)
-  mae_v2_on_check: null    # v2 on the same rows
-  decision: null           # promote or keep
+  psi:
+    rainfall_mm: 0.048802
+    fertilizer_kg: 0.066412
+    sowing_delay_days: 0.026771
+    irrigation_count: 0.020506
+    soil_ph: 0.036376
+    farm_acres: 7.950572
+  most_drifted_feature: farm_acres
+  mae_by_group:
+    Tehsil North: 3.013922
+    Tehsil South: 7.779187
+    Tehsil West: 2.664911
+  worst_served_group: Tehsil South
+  mae_v1_on_check: 4.482308
+  mae_v2_on_check: 2.093501
+  decision: promote
