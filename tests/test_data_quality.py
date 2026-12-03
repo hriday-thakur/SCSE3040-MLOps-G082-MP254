@@ -101,6 +101,20 @@ def test_check_leaking_column_false_when_present_in_holdout_or_low_corr():
     assert np.isnan(res_low_corr["correlation"])
 
 
+def test_check_leaking_column_false_for_non_constant_low_correlation():
+    train = _make_clean_df()
+    # Non-constant values whose correlation with yield_qtl_per_acre is well below 0.95
+    train["yield_from_mandi_receipt"] = [10.0, 22.0, 14.0, 25.0, 11.0, 19.0]
+    holdout = train.drop(columns=["yield_from_mandi_receipt", "yield_qtl_per_acre"])
+
+    result = data_quality.check_leaking_column(train, holdout)
+
+    assert result["present"] == False
+    assert result["column"] == "yield_from_mandi_receipt"
+    assert np.isfinite(result["correlation"])
+    assert abs(result["correlation"]) < 0.95
+
+
 def test_check_unit_mixup_detects_1000x_tehsil_west_and_normal_case():
     clean = _make_clean_df()
     clean_res = data_quality.check_unit_mixup(clean)

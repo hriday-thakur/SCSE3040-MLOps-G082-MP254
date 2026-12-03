@@ -43,9 +43,10 @@ def test_predict_emits_single_json_log_line_without_input_features(monkeypatch):
     temp_handler.setFormatter(api.JsonLogFormatter())
     api.logger.addHandler(temp_handler)
 
+    payload = _valid_payload()
     try:
         client = TestClient(api.app)
-        response = client.post("/predict", json=_valid_payload())
+        response = client.post("/predict", json=payload)
         assert response.status_code == 200
         assert response.json() == {"prediction": 22.75}
     finally:
@@ -61,8 +62,8 @@ def test_predict_emits_single_json_log_line_without_input_features(monkeypatch):
     assert log_entry["event"] == "prediction"
     assert log_entry["prediction"] == 22.75
     assert "timestamp" in log_entry
-    assert "tehsil" not in log_entry
-    assert "seed_variety" not in log_entry
+    for raw_field in payload:
+        assert raw_field not in log_entry
 
 
 @pytest.mark.parametrize(

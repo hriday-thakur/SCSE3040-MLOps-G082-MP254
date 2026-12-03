@@ -4,6 +4,7 @@ import hashlib
 
 import joblib
 import mlflow
+import mlflow.tracking.fluent
 import numpy as np
 import pandas as pd
 from mlflow import MlflowClient
@@ -87,6 +88,12 @@ def test_train_main_logs_runs_registers_model_and_saves_joblib_in_isolation(
     expected_sha256 = hashlib.sha256(train_csv_path.read_bytes()).hexdigest()
 
     previous_uri = mlflow.get_tracking_uri()
+    previous_registry_uri = mlflow.get_registry_uri()
+    previous_experiment_id = mlflow.tracking.fluent._active_experiment_id
+    monkeypatch.delenv("MLFLOW_TRACKING_URI", raising=False)
+    monkeypatch.delenv("MLFLOW_REGISTRY_URI", raising=False)
+    monkeypatch.delenv("MLFLOW_EXPERIMENT_ID", raising=False)
+    monkeypatch.delenv("MLFLOW_EXPERIMENT_NAME", raising=False)
     monkeypatch.chdir(tmp_path)
 
     try:
@@ -128,6 +135,19 @@ def test_train_main_logs_runs_registers_model_and_saves_joblib_in_isolation(
                 run.data.params["validation_rows"]
             ) == 30
 
+        best_config_run = min(
+            config_runs, key=lambda r: r.data.metrics["validation_mae"]
+        )
+        registered_run = next(
+            r for r in runs if r.info.run_name == "v1-best-registered"
+        )
+        assert np.isclose(
+            registered_run.data.metrics["validation_mae"],
+            best_config_run.data.metrics["validation_mae"],
+        )
+        for param_key in ("n_estimators", "max_depth", "min_samples_leaf"):
+            assert registered_run.data.params[param_key] == best_config_run.data.params[param_key]
+
         versions = client.search_model_versions(f"name='{train.MODEL_NAME}'")
         assert len(versions) == 1
         assert str(versions[0].version) == "1"
@@ -151,4 +171,6 @@ def test_train_main_logs_runs_registers_model_and_saves_joblib_in_isolation(
         assert len(pred) == 1
         assert np.isfinite(pred[0])
     finally:
+        mlflow.tracking.fluent._active_experiment_id = previous_experiment_id
         mlflow.set_tracking_uri(previous_uri)
+        mlflow.set_registry_uri(previous_registry_uri)
