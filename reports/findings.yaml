@@ -31,35 +31,32 @@ data_issues:
     end_date: null         # last date with the stuck value, YYYY-MM-DD
   target_typos:
     present: false
-    count: 0            # rows whose target was typed 10 times too big
+    count: null  # rows whose target was typed 10 times too big
   spelling_variants:
     present: true
     column: "seed_variety"
-    true_levels: 
-      - "PBW-343"
-      - "DBW-187"
-      - "HD-2967"      # how many real categories there are after cleaning
+    true_levels: 3
 
 tracking:
-  experiment_name: null
-  best_run_id: null        # the MLflow run id of your v1 model
-  registered_model_name: null
-  champion_version: null
+  experiment_name: MP254-Wheat-Yield
+  best_run_id: d2ecc75b4d5b46e0a36438575a31cbc8  # the MLflow run id of your v1 model
+  registered_model_name: mp254-wheat-yield
+  champion_version: '2'
 
 monitoring:
   psi:                     # cleaned train.csv vs later.csv, 10 bins
-    rainfall_mm: null
-    fertilizer_kg: null
-    sowing_delay_days: null
-    irrigation_count: null
-    soil_ph: null
-    farm_acres: null
-  most_drifted_feature: null
+    rainfall_mm: 0.048802
+    fertilizer_kg: 0.066412
+    sowing_delay_days: 0.026771
+    irrigation_count: 0.020506
+    soil_ph: 0.036376
+    farm_acres: 7.950572
+  most_drifted_feature: farm_acres
   mae_by_group:            # v1 on later.csv, per value of tehsil
-    'Tehsil North': null
-    'Tehsil South': null
-    'Tehsil West': null
-  worst_served_group: null
-  mae_v1_on_check: null    # v1 on the last 30% of later.csv (by date)
-  mae_v2_on_check: null    # v2 on the same rows
-  decision: null           # promote or keep
+    'Tehsil North': 3.013922
+    'Tehsil South': 7.779187
+    'Tehsil West': 2.664911
+  worst_served_group: Tehsil South
+  mae_v1_on_check: 4.482308  # v1 on the last 30% of later.csv (by date)
+  mae_v2_on_check: 2.093501  # v2 on the same rows
+  decision: promote  # promote or keep

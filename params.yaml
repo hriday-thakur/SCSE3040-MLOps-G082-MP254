@@ -1,0 +1,29 @@
+random_seed: 42
+
+data:
+  train_path: data/raw/train.csv
+  later_path: data/raw/later.csv
+  holdout_path: data/raw/holdout_features.csv
+  target_column: yield_qtl_per_acre
+  leakage_column: yield_from_mandi_receipt
+
+preprocessing:
+  fertilizer_group: Tehsil West
+  fertilizer_divisor: 1000
+  categorical_columns:
+    - seed_variety
+    - tehsil
+  numerical_columns:
+    - rainfall_mm
+    - fertilizer_kg
+    - sowing_delay_days
+    - irrigation_count
+    - soil_ph
+    - farm_acres
+  test_size: 0.20
+  validation_size: 0.25
+
+model:
+  name: RandomForestRegressor
+  n_estimators: 100
+  max_depth: null
